@@ -366,14 +366,31 @@ pub(crate) fn evaluate_shift(
 }
 
 fn shift_datetime_zone(value: &Value, zone: &Value) -> Option<Value> {
-    let Value::DateTime(value) = value else {
-        return None;
+    let parsed = match value {
+        Value::String(text) => Value::parse_temporal(text).ok()?,
+        value => value.clone(),
     };
-    let source = Value::DateTime(value.clone()).temporal_text()?;
-    let offset = zone_offset_seconds(&as_dataweave_string(zone), &source)?;
-    let offset = chrono::FixedOffset::east_opt(i32::try_from(offset).ok()?)?;
+    let Value::DateTime(value) = parsed else { return None; };
+    use chrono::Offset;
+    let zone = as_dataweave_string(zone);
+    if zone.is_empty() {
+        return None;
+    }
+    let named_zone = zone.parse::<chrono_tz::Tz>().ok();
+    let offset = if let Some(timezone) = named_zone {
+        value.value.with_timezone(&timezone).offset().fix()
+    } else {
+        let zone = zone
+            .strip_prefix("GMT")
+            .or_else(|| zone.strip_prefix("UTC"))
+            .or_else(|| zone.strip_prefix("UT"))
+            .unwrap_or(&zone);
+        let seconds = if zone.is_empty() { 0 } else { parse_offset_seconds(zone)? };
+        chrono::FixedOffset::east_opt(i32::try_from(seconds).ok()?)?
+    };
     Some(Value::DateTime(crate::DwDateTime {
         value: value.value.with_timezone(&offset),
+        zone: named_zone,
         fractional_digits: value.fractional_digits,
         use_z: offset.local_minus_utc() == 0,
     }))
@@ -425,30 +442,10 @@ fn parse_offset_seconds(source: &str) -> Option<i64> {
     }
     let hours = source.get(1..3)?.parse::<i64>().ok()?;
     let minutes = source.get(4..6)?.parse::<i64>().ok()?;
-    Some(sign * (hours * 3_600 + minutes * 60))
-}
-
-fn zone_offset_seconds(zone: &str, source: &str) -> Option<i64> {
-    match zone {
-        "UTC" | "GMT" | "Z" => Some(0),
-        "CET" => Some(3_600),
-        "America/New_York" => Some(if is_rough_northern_dst(source) {
-            -4 * 3_600
-        } else {
-            -5 * 3_600
-        }),
-        _ if zone.len() == 6 && matches!(zone.as_bytes()[0], b'+' | b'-') => {
-            parse_offset_seconds(zone)
-        }
-        _ => None,
+    if hours > 18 || minutes >= 60 || (hours == 18 && minutes != 0) {
+        return None;
     }
-}
-
-fn is_rough_northern_dst(source: &str) -> bool {
-    source
-        .get(5..7)
-        .and_then(|month| month.parse::<i64>().ok())
-        .is_some_and(|month| (3..=10).contains(&month))
+    Some(sign * (hours * 3_600 + minutes * 60))
 }
 
 fn concat_object_pairs(left: &Value, right: &Value) -> Vec<(String, Value)> {
@@ -636,6 +633,7 @@ pub(crate) fn evaluate_coercion(value: &Value, type_source: &str) -> Result<Valu
                     })?;
                     return Ok(Value::DateTime(crate::DwDateTime {
                         value: datetime.fixed_offset(),
+                        zone: None,
                         fractional_digits: format!("{nanos:09}").trim_end_matches('0').len(),
                         use_z: true,
                     }));
@@ -653,6 +651,7 @@ pub(crate) fn evaluate_coercion(value: &Value, type_source: &str) -> Result<Valu
                 ("DateTime", Value::LocalDateTime(value)) => {
                     Ok(Value::DateTime(crate::DwDateTime {
                         value: value.value.and_utc().fixed_offset(),
+                        zone: None,
                         fractional_digits: value.fractional_digits,
                         use_z: true,
                     }))
@@ -662,11 +661,15 @@ pub(crate) fn evaluate_coercion(value: &Value, type_source: &str) -> Result<Valu
         }
         "Date" => {
             let options = extract_coercion_options(type_source)?;
-            let date = coerce_date(
+            let mut date = coerce_date(
                 value,
                 options
                     .as_ref()
                     .and_then(|options| options.format.as_deref()),
+                options.as_ref()
+                    .and_then(|options| options.metadata.get("mode"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("SMART"),
             )?;
             if let Some(string_type) = type_source.split_once(" as ").map(|(_, right)| right) {
                 return evaluate_coercion(&date, string_type);
@@ -679,14 +682,11 @@ pub(crate) fn evaluate_coercion(value: &Value, type_source: &str) -> Result<Valu
                 if let Some(locale) = options.locale {
                     metadata.insert("locale".to_string(), Value::String(locale));
                 }
-                if metadata.is_empty() {
-                    Ok(date)
-                } else {
-                    Ok(value_with_metadata(date, metadata))
+                if let Value::Date(date) = &mut date {
+                    date.metadata = metadata;
                 }
-            } else {
-                Ok(date)
             }
+            Ok(date)
         }
         "Key" | "Regex" | "Uri" => Ok(Value::String(as_dataweave_string(value))),
         _ => Err(DwError::UnsupportedFeature(format!(
@@ -857,14 +857,16 @@ fn coerce_boolean(value: &Value) -> Result<Value, DwError> {
     }
 }
 
-fn coerce_date(value: &Value, format: Option<&str>) -> Result<Value, DwError> {
+fn coerce_date(value: &Value, format: Option<&str>, mode: &str) -> Result<Value, DwError> {
     match value {
         Value::Null => Ok(Value::Null),
         Value::String(value) => {
             if let Some(format) = format {
-                if let Some(date) = parse_formatted_date(value, format) {
-                    return Value::parse_temporal(&date);
-                }
+                return crate::temporal::parse_calendar_date(value, format, mode)
+                    .map(|date| Value::Date(date.into()))
+                    .ok_or_else(|| DwError::UnsupportedFeature(format!(
+                        "cannot coerce string '{value}' to Date with format '{format}'"
+                    )));
             }
             let date = value
                 .get(..10)
@@ -874,56 +876,12 @@ fn coerce_date(value: &Value, format: Option<&str>) -> Result<Value, DwError> {
                 })?;
             Value::parse_temporal(date)
         }
-        Value::Date(_) => Ok(value.clone()),
-        Value::DateTime(value) => Ok(Value::Date(value.value.date_naive())),
-        Value::LocalDateTime(value) => Ok(Value::Date(value.value.date())),
+        Value::Date(date) => Ok(Value::Date(date.value.into())),
+        Value::DateTime(value) => Ok(Value::Date(value.value.date_naive().into())),
+        Value::LocalDateTime(value) => Ok(Value::Date(value.value.date().into())),
         _ => Err(DwError::UnsupportedFeature(format!(
             "cannot coerce {value:?} to Date"
         ))),
-    }
-}
-
-fn parse_formatted_date(value: &str, format: &str) -> Option<String> {
-    match format {
-        "dd-MMM-yy" => {
-            let mut parts = value.split('-');
-            let day = parts.next()?.parse::<i64>().ok()?;
-            let month = month_name_number(parts.next()?)?;
-            let year = parts.next()?.parse::<i64>().ok()?;
-            if parts.next().is_some() {
-                return None;
-            }
-            Some(format!("{:04}-{month:02}-{day:02}", 2000 + year))
-        }
-        "dd-MM-yyyy" => {
-            let mut parts = value.split('-');
-            let day = parts.next()?.parse::<i64>().ok()?;
-            let month = parts.next()?.parse::<i64>().ok()?;
-            let year = parts.next()?.parse::<i64>().ok()?;
-            if parts.next().is_some() {
-                return None;
-            }
-            Some(format!("{year:04}-{month:02}-{day:02}"))
-        }
-        _ => None,
-    }
-}
-
-fn month_name_number(value: &str) -> Option<i64> {
-    match value.to_ascii_uppercase().trim_end_matches('.') {
-        "JAN" => Some(1),
-        "FEB" => Some(2),
-        "MAR" => Some(3),
-        "APR" => Some(4),
-        "MAY" => Some(5),
-        "JUN" => Some(6),
-        "JUL" => Some(7),
-        "AUG" => Some(8),
-        "SEP" => Some(9),
-        "OCT" => Some(10),
-        "NOV" => Some(11),
-        "DEC" => Some(12),
-        _ => None,
     }
 }
 
@@ -1064,7 +1022,7 @@ pub(crate) fn compare_values(left: &Value, right: &Value) -> Result<i8, DwError>
 
 fn compare_temporal_values(left: &Value, right: &Value) -> Result<i8, DwError> {
     let ordering = match (left, right) {
-        (Value::Date(left), Value::Date(right)) => left.cmp(right),
+        (Value::Date(left), Value::Date(right)) => left.value.cmp(&right.value),
         (Value::DateTime(left), Value::DateTime(right)) => left.value.cmp(&right.value),
         (Value::LocalDateTime(left), Value::LocalDateTime(right)) => left.value.cmp(&right.value),
         (Value::LocalTime(left), Value::LocalTime(right)) => left.value.cmp(&right.value),

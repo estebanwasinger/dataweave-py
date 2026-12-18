@@ -419,6 +419,8 @@ class TypeInferencer:
             return self._infer_list(expr, ctx)
         if isinstance(expr, parser.PropertyAccess):
             base_type = self._infer_expression(expr.value, ctx)
+            if expr.metadata:
+                return union_types(STRING, NULL) if expr.attribute == "format" else ANY
             if expr.attribute is None:
                 return array_type(ANY)
             if expr.recursive:
@@ -644,6 +646,17 @@ class TypeInferencer:
                 left = self._infer_expression(expr.arguments[0], ctx)
                 right = self._infer_expression(expr.arguments[1], ctx)
                 return self._infer_binary_plus(left, right)
+            if name in {"_binary_shift_right", "_binary_shift_left"} and len(expr.arguments) == 2:
+                left = self._infer_expression(expr.arguments[0], ctx)
+                right = self._infer_expression(expr.arguments[1], ctx)
+                if name == "_binary_shift_right":
+                    if isinstance(right, ArrayType):
+                        return array_type(union_types(left, right.element))
+                    if left == DATETIME:
+                        return DATETIME
+                elif isinstance(left, ArrayType):
+                    return array_type(union_types(left.element, right))
+                return ANY
             if name == "_binary_concat" and len(expr.arguments) == 2:
                 left = self._infer_expression(expr.arguments[0], ctx)
                 right = self._infer_expression(expr.arguments[1], ctx)

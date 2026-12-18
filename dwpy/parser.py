@@ -185,6 +185,7 @@ class PropertyAccess(Expression):
     recursive: bool = False
     multi_value: bool = False
     key_value: bool = False
+    metadata: bool = False
 
 
 @dataclass
@@ -521,7 +522,7 @@ class Parser:
         return expr
 
     def parse_infix_function(self) -> Expression:
-        expr = self.parse_comparison()
+        expr = self.parse_shift()
         while True:
             token = self.current()
             token_type = token[0]
@@ -537,7 +538,7 @@ class Parser:
                 break
             operator_name = token_value or ""
             self.advance()
-            argument = self.parse_comparison()
+            argument = self.parse_shift()
             target_name = INFIX_SPECIAL.get(operator_name, operator_name)
             function = Identifier(name=target_name, line=token[2], column=token[3])
             # A parenthesized lambda ends the collection argument; a subsequent
@@ -654,6 +655,28 @@ class Parser:
             self.match("COMMA")
         return cases
 
+    def _shift_operator(self) -> Optional[str]:
+        token, following = self.current(), self.peek(1)
+        if (
+            token[0] in {"GT", "LT"}
+            and following[0] == token[0]
+            and token[2] == following[2]
+            and following[3] == token[3] + 1
+        ):
+            return "_binary_shift_right" if token[0] == "GT" else "_binary_shift_left"
+        return None
+
+    def parse_shift(self) -> Expression:
+        expr = self.parse_comparison()
+        while (operator := self._shift_operator()) is not None:
+            self.advance()
+            self.advance()
+            expr = FunctionCall(
+                function=Identifier(name=operator),
+                arguments=[expr, self.parse_comparison()],
+            )
+        return expr
+
     def parse_comparison(self) -> Expression:
         expr = self.parse_range()
         operator_map = {
@@ -665,6 +688,8 @@ class Parser:
             "LTE": "_binary_lte",
         }
         while True:
+            if self._shift_operator() is not None:
+                break
             token_type = self.current()[0]
             if token_type in operator_map:
                 operator_name = operator_map[token_type]
@@ -840,6 +865,13 @@ class Parser:
 
     def _parse_dot_selector(self, expr: Expression) -> Expression:
         token_type = self.current()[0]
+        if token_type == "CARET":
+            self.advance()
+            return PropertyAccess(
+                value=expr,
+                attribute=self._parse_property_attribute(allow_special=False),
+                metadata=True,
+            )
         if token_type == "STAR":
             self.advance()
             return PropertyAccess(

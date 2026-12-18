@@ -8,6 +8,7 @@ import threading
 from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
+from zoneinfo import ZoneInfo
 
 from . import parser
 from ._python_runtime import DataWeaveEvaluationError
@@ -220,7 +221,10 @@ def _decode_wasm_value(value: Any) -> Any:
         kind = value["__dwpy_temporal"]
         raw = value["value"]
         if kind == "datetime":
-            return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            result = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if "timezone" in value:
+                result = result.astimezone(ZoneInfo(value["timezone"]))
+            return result
         if kind == "date":
             return date.fromisoformat(raw)
         if kind == "time":

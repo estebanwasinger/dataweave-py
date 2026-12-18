@@ -249,7 +249,7 @@ pub(crate) fn temporal_field_value(value: &Value, field: &str) -> Option<Value> 
         return period_field_value(period, field);
     }
     let (date, time, offset) = match value {
-        Value::Date(value) => (Some(*value), None, 0),
+        Value::Date(value) => (Some(value.value), None, 0),
         Value::LocalDateTime(value) => (Some(value.value.date()), Some(value.value.time()), 0),
         Value::DateTime(value) => (
             Some(value.value.date_naive()),
@@ -765,10 +765,10 @@ fn add_period_to_temporal(temporal: &Value, period: Period) -> Result<Value, DwE
     };
     match temporal {
         Value::Date(value) => {
-            let date = calendar(*value)?
+            let date = calendar(value.value)?
                 .checked_add_signed(TimeDelta::try_days(period.days as i64).ok_or_else(overflow)?)
                 .ok_or_else(overflow)?;
-            Ok(Value::Date(date))
+            Ok(Value::Date(date.into()))
         }
         Value::LocalDateTime(value) => {
             let next = calendar(value.value.date())?
@@ -782,20 +782,34 @@ fn add_period_to_temporal(temporal: &Value, period: Period) -> Result<Value, DwE
         }
         Value::DateTime(value) => {
             use chrono::TimeZone;
-            let local = calendar(value.value.date_naive())?
-                .and_time(value.value.time())
-                .checked_add_signed(delta)
-                .ok_or_else(overflow)?;
-            let next = value
-                .value
-                .offset()
-                .from_local_datetime(&local)
-                .single()
-                .ok_or_else(overflow)?;
+            let next = if let Some(zone) = value.zone {
+                let local = calendar(value.value.date_naive())?.and_time(value.value.time());
+                let next = if period.date_based {
+                    let local = local.checked_add_signed(delta).ok_or_else(overflow)?;
+                    named_zone_local_datetime(zone, local, *value.value.offset())
+                        .ok_or_else(overflow)?
+                } else {
+                    let start = if months == 0 {
+                        value.value.with_timezone(&zone)
+                    } else {
+                        named_zone_local_datetime(zone, local, *value.value.offset())
+                            .ok_or_else(overflow)?
+                    };
+                    start.checked_add_signed(delta).ok_or_else(overflow)?
+                };
+                next.fixed_offset()
+            } else {
+                let local = calendar(value.value.date_naive())?
+                    .and_time(value.value.time())
+                    .checked_add_signed(delta)
+                    .ok_or_else(overflow)?;
+                value.value.offset().from_local_datetime(&local).single().ok_or_else(overflow)?
+            };
             Ok(Value::DateTime(crate::DwDateTime {
                 value: next,
+                zone: value.zone,
                 fractional_digits: precision(next.time()),
-                use_z: value.use_z,
+                use_z: if value.zone.is_some() { next.offset().local_minus_utc() == 0 } else { value.use_z },
             }))
         }
         Value::LocalTime(value) => {
@@ -817,6 +831,27 @@ fn add_period_to_temporal(temporal: &Value, period: Period) -> Result<Value, DwE
         _ => Err(DwError::UnsupportedFeature(
             "expected a native temporal value".into(),
         )),
+    }
+}
+
+fn named_zone_local_datetime(
+    zone: chrono_tz::Tz,
+    local: chrono::NaiveDateTime,
+    previous_offset: chrono::FixedOffset,
+) -> Option<chrono::DateTime<chrono_tz::Tz>> {
+    use chrono::{LocalResult, Offset, TimeZone};
+    match zone.from_local_datetime(&local) {
+        LocalResult::Single(value) => Some(value),
+        LocalResult::Ambiguous(first, second) => {
+            Some(if second.offset().fix() == previous_offset { second } else { first })
+        }
+        LocalResult::None => {
+            let gap = chrono_tz::GapInfo::new(&local, &zone)?;
+            let (_, before) = gap.begin?;
+            let after = gap.end?;
+            let seconds = after.offset().fix().local_minus_utc() - before.fix().local_minus_utc();
+            zone.from_local_datetime(&local.checked_add_signed(TimeDelta::seconds(seconds.into()))?).single()
+        }
     }
 }
 

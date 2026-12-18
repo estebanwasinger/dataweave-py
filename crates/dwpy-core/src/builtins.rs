@@ -1185,6 +1185,15 @@ pub(crate) fn to_string_with_options(
     if let Some(formatted) = format_temporal_or_date_string(&text, &format, &locale) {
         return Ok(Value::String(formatted));
     }
+    let date = match value {
+        Value::Date(date) => Some(date.value),
+        Value::DateTime(datetime) => Some(datetime.value.date_naive()),
+        Value::LocalDateTime(datetime) => Some(datetime.value.date()),
+        _ => None,
+    };
+    if let Some(formatted) = date.and_then(|date| crate::temporal::format_calendar_date(date, &format)) {
+        return Ok(Value::String(formatted));
+    }
     Ok(Value::String(text))
 }
 

@@ -64,6 +64,9 @@ pub(crate) fn render_output_value(
 }
 
 pub(crate) fn render_plain_output(value: &Value) -> Result<String, DwError> {
+    if let Value::Date(date) = value {
+        return Ok(date.writer_text());
+    }
     let unwrapped = unwrap_metadata_value(value);
     let base = unwrapped.as_ref().unwrap_or(value);
     if base.is_string() || special_string_value(base).is_some() {

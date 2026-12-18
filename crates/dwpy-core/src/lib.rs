@@ -100,7 +100,7 @@ use syntax::{
     split_top_level_keyword, split_top_level_keyword_operator,
     split_top_level_keyword_or_call_operator, split_top_level_operator, strip_wrapping_parens,
 };
-pub use temporal::{DwDateTime, DwLocalDateTime, DwLocalTime, DwTime};
+pub use temporal::{DwDate, DwDateTime, DwLocalDateTime, DwLocalTime, DwTime};
 use type_inference::infer_expression_type;
 use types::{type_any, type_descriptor_from_value};
 pub use value::{DwError, DwMap, DwPeriod, DwValue};
@@ -1607,6 +1607,9 @@ fn split_top_level_char_aware(source: &str, delimiter: char) -> Vec<&str> {
 }
 
 fn value_metadata(value: &Value) -> Option<Map<String, Value>> {
+    if let Value::Date(date) = value {
+        return Some(date.metadata.clone());
+    }
     let Value::Object(map) = value else {
         return None;
     };

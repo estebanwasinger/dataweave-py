@@ -126,6 +126,10 @@ fn write_json_value_compact(
     value: &Value,
     options: JsonOutputOptions,
 ) -> Result<(), DwError> {
+    if let Value::Date(date) = value {
+        output.push_str(&render_json_string(&date.writer_text(), options.ensure_ascii)?);
+        return Ok(());
+    }
     if let Some(text) = special_string_value(value) {
         output.push_str(&render_json_string(&text, options.ensure_ascii)?);
         return Ok(());
@@ -300,6 +304,9 @@ fn sort_json_object_keys(value: &Value) -> Value {
 }
 
 fn normalize_special_json_values(value: &Value) -> Value {
+    if let Value::Date(date) = value {
+        return Value::String(date.writer_text());
+    }
     if let Some(text) = special_string_value(value) {
         return Value::String(text);
     }

@@ -1,6 +1,6 @@
 //! Runtime values. JSON is decoded at the API boundary, never used as an
 //! execution value or as the representation of a temporal scalar.
-use crate::temporal::{DwDateTime, DwLocalDateTime, DwLocalTime, DwTime};
+use crate::temporal::{DwDate, DwDateTime, DwLocalDateTime, DwLocalTime, DwTime};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Number, Value as JsonValue};
 use std::ops::{Index, IndexMut};
@@ -29,7 +29,7 @@ pub enum DwValue {
     Array(Vec<DwValue>),
     Object(DwMap),
     TimeZone(chrono::FixedOffset),
-    Date(chrono::NaiveDate),
+    Date(DwDate),
     LocalDateTime(DwLocalDateTime),
     DateTime(DwDateTime),
     LocalTime(DwLocalTime),
@@ -93,6 +93,7 @@ impl DwValue {
                     .collect(),
             ),
             Self::Period(period) => JsonValue::String(crate::periods::period_to_string(*period)),
+            Self::Date(date) => JsonValue::String(date.writer_text()),
             _ => JsonValue::String(self.temporal_text().expect("temporal variant")),
         }
     }
@@ -130,7 +131,13 @@ impl DwValue {
                     Self::Time(_) | Self::LocalTime(_) => "time",
                     _ => "datetime",
                 };
-                serde_json::json!({"__dwpy_temporal": kind, "value": self.temporal_text().unwrap()})
+                let mut encoded = serde_json::json!({"__dwpy_temporal": kind, "value": self.temporal_text().unwrap()});
+                if let Self::DateTime(datetime) = self {
+                    if let Some(zone) = datetime.zone {
+                        encoded["timezone"] = JsonValue::String(zone.name().into());
+                    }
+                }
+                encoded
             }
             _ => self.to_json(),
         }
@@ -169,7 +176,7 @@ impl DwValue {
                         .ok_or_else(|| {
                             DwError::InvalidJson("missing temporal bridge value".into())
                         })?;
-                    let parsed = Self::parse_temporal(text)?;
+                    let mut parsed = Self::parse_temporal(text)?;
                     let matches_kind = matches!(
                         (kind, &parsed),
                         ("date", Self::Date(_))
@@ -180,6 +187,16 @@ impl DwValue {
                         return Err(DwError::InvalidJson(
                             "temporal bridge kind does not match its value".into(),
                         ));
+                    }
+                    if let Some(zone) = map.get("timezone").and_then(JsonValue::as_str) {
+                        let Self::DateTime(datetime) = &mut parsed else {
+                            return Err(DwError::InvalidJson("timezone requires a DateTime value".into()));
+                        };
+                        let zone = zone.parse::<chrono_tz::Tz>().map_err(|_| {
+                            DwError::InvalidJson(format!("unknown timezone '{zone}'"))
+                        })?;
+                        datetime.value = datetime.value.with_timezone(&zone).fixed_offset();
+                        datetime.zone = Some(zone);
                     }
                     return Ok(parsed);
                 }
@@ -380,6 +397,7 @@ impl Serialize for DwValue {
             Self::Array(value) => value.serialize(serializer),
             Self::Object(value) => value.serialize(serializer),
             Self::Period(period) => crate::periods::period_to_string(*period).serialize(serializer),
+            Self::Date(date) => date.writer_text().serialize(serializer),
             _ => self
                 .temporal_text()
                 .expect("temporal variant")

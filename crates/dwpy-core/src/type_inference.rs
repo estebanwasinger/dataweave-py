@@ -53,6 +53,24 @@ pub(crate) fn infer_expression_type(
         );
     }
 
+    if let Some((left, operator, right)) = split_top_level_operator(source, &[">>", "<<"]) {
+        let left_type = infer_expression_type(left, payload_type, vars_type, attributes_type, bindings)?;
+        let right_type = infer_expression_type(right, payload_type, vars_type, attributes_type, bindings)?;
+        if operator == ">>" {
+            if type_kind(&right_type) == Some("Array") {
+                return Ok(type_array(type_union(vec![left_type,
+                    right_type.get("element").cloned().unwrap_or_else(type_any)])));
+            }
+            if type_kind(&left_type) == Some("DateTime") {
+                return Ok(left_type);
+            }
+        } else if type_kind(&left_type) == Some("Array") {
+            return Ok(type_array(type_union(vec![
+                left_type.get("element").cloned().unwrap_or_else(type_any), right_type])));
+        }
+        return Ok(type_any());
+    }
+
     if let Some((left, operator, right)) = split_top_level_operator(source, &["++", "+", "-"]) {
         let left_type =
             infer_expression_type(left, payload_type, vars_type, attributes_type, bindings)?;

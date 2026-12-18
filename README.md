@@ -138,7 +138,8 @@ assert!(matches!(value, DwValue::Date(_)));
 assert_eq!(value.temporal_text().as_deref(), Some("2026-10-29"));
 ```
 
-The JSON-facing APIs serialize temporal scalars as ISO strings. Only the explicit
+The JSON-facing APIs serialize temporal scalars as ISO strings by default and
+honor explicitly formatted dates. Only the explicit
 Python/WASM typed transport uses tagged JSON to preserve host types. Ordinary
 objects with marker-like keys remain objects. With the Rust or WASM Python
 backend, `render_output=False` returns temporal results as Python `date`,
