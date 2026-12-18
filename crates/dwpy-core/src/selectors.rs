@@ -120,6 +120,9 @@ pub(crate) fn value_with_metadata(value: Value, metadata: Map<String, Value>) ->
 }
 
 pub(crate) fn metadata_value(value: &Value, attribute: &str) -> Option<Value> {
+    if let Value::Date(date) = value {
+        return date.metadata.get(attribute).cloned();
+    }
     let Value::Object(map) = value else {
         return None;
     };

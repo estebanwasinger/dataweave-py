@@ -46,6 +46,25 @@ class FormattedNumber(float):
         return self.formatted_text
 
 
+class FormattedDate(date):
+    """A native date with the representation requested by a DataWeave writer."""
+
+    def __new__(
+        cls, year: int, month: int, day: int,
+        formatted_text: Optional[str] = None, pattern: Optional[str] = None,
+    ) -> "FormattedDate":
+        instance = super().__new__(cls, year, month, day)
+        instance.formatted_text = formatted_text
+        instance.pattern = pattern
+        return instance
+
+    def __reduce__(self):
+        return (type(self), (self.year, self.month, self.day, self.formatted_text, self.pattern))
+
+    def writer_text(self) -> str:
+        return self.formatted_text if self.formatted_text is not None else self.isoformat()
+
+
 class DWObject(dict):
     """Dictionary-like object that preserves duplicate key entries."""
 
@@ -280,6 +299,8 @@ def _ndjson_writer(value: Any, options: Dict[str, Any]) -> str:
 def _normalize_ndjson_value(value: Any, *, write_attributes: bool) -> Any:
     if isinstance(value, FormattedNumber):
         return value.raw_value()
+    if isinstance(value, FormattedDate):
+        return value.writer_text()
     if hasattr(value, "to_iso8601") and callable(getattr(value, "to_iso8601")):
         return value.to_iso8601()
     if isinstance(value, datetime):
@@ -368,6 +389,8 @@ def _yaml_writer(value: Any, options: Dict[str, Any]) -> str:
 def _normalize_yaml_value(value: Any) -> Any:
     if isinstance(value, FormattedNumber):
         return value.raw_value()
+    if isinstance(value, FormattedDate):
+        return value.writer_text()
     if hasattr(value, "to_iso8601") and callable(getattr(value, "to_iso8601")):
         return value.to_iso8601()
     if isinstance(value, datetime):
@@ -573,6 +596,8 @@ class _JSONEncoder:
     def _normalize_value(self, value: Any) -> Any:
         if isinstance(value, FormattedNumber):
             return value.raw_value()
+        if isinstance(value, FormattedDate):
+            return value.writer_text()
         if hasattr(value, "to_iso8601") and callable(getattr(value, "to_iso8601")):
             return value.to_iso8601()
         if isinstance(value, datetime):
@@ -745,6 +770,8 @@ def _csv_writer(value: Any, options: Dict[str, Any]) -> str:
 
 def _plain_writer(value: Any, options: Dict[str, Any]) -> str:
     del options
+    if isinstance(value, FormattedDate):
+        return value.writer_text()
     if isinstance(value, (date, datetime, time)):
         return value.isoformat().replace("+00:00", "Z")
     if isinstance(value, timedelta):

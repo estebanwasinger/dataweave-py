@@ -546,9 +546,16 @@ fn json_to_py_preserving_dw_objects(
                 .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("invalid temporal value"))?;
             let datetime = PyModule::import(py, "datetime")?;
             let object = match kind {
-                "datetime" => datetime
-                    .getattr("datetime")?
-                    .call_method1("fromisoformat", (value.replace('Z', "+00:00"),))?,
+                "datetime" => {
+                    let value = datetime.getattr("datetime")?
+                        .call_method1("fromisoformat", (value.replace('Z', "+00:00"),))?;
+                    if let Some(zone) = map.get("timezone").and_then(serde_json::Value::as_str) {
+                        let zone = PyModule::import(py, "zoneinfo")?.getattr("ZoneInfo")?.call1((zone,))?;
+                        value.call_method1("astimezone", (zone,))?
+                    } else {
+                        value
+                    }
+                }
                 "date" => datetime
                     .getattr("date")?
                     .call_method1("fromisoformat", (value,))?,

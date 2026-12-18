@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .formats import DWObject
 
@@ -26,7 +27,10 @@ def json_default(value: Any) -> Any:
         if isinstance(missing, bool) and missing:
             return None
     if isinstance(value, datetime):
-        return {"__dwpy_temporal": "datetime", "value": value.isoformat().replace("+00:00", "Z")}
+        encoded = {"__dwpy_temporal": "datetime", "value": value.isoformat().replace("+00:00", "Z")}
+        if isinstance(value.tzinfo, ZoneInfo) and value.tzinfo.key is not None:
+            encoded["timezone"] = value.tzinfo.key
+        return encoded
     if isinstance(value, date):
         return {"__dwpy_temporal": "date", "value": value.isoformat().replace("+00:00", "Z")}
     if isinstance(value, time):

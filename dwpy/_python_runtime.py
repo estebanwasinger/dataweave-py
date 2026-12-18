@@ -11,7 +11,6 @@ import uuid as uuid_lib
 import hashlib
 import hmac
 from datetime import date, datetime, time, timedelta, timezone
-from zoneinfo import ZoneInfo
 from decimal import Decimal, InvalidOperation, localcontext
 from dataclasses import dataclass, field
 from importlib import metadata as importlib_metadata
@@ -21,7 +20,8 @@ from urllib.request import urlopen
 from typing import Any, Callable, Dict, List, Optional, Mapping, Set, Tuple
 
 from . import builtins, parser
-from .formats import DWObject, FormatRegistry, FormatError, FormattedNumber, XMLNodeList, XMLNodeDict
+from .formats import DWObject, FormatRegistry, FormatError, FormattedDate, FormattedNumber, XMLNodeList, XMLNodeDict
+from .temporal import parse_calendar_date, resolve_timezone
 
 try:  # pragma: no cover - optional dependency guard
     import pandas as pd  # type: ignore
@@ -302,6 +302,8 @@ class DataWeaveRuntime:
         self._builtins.update(
             {
                 "_binary_plus": self._func_binary_plus,
+                "_binary_shift_right": self._func_binary_shift_right,
+                "_binary_shift_left": self._func_binary_shift_left,
                 "_binary_minus": self._func_binary_minus,
                 "_binary_times": self._func_binary_times,
                 "_binary_divide": self._func_binary_divide,
@@ -671,6 +673,10 @@ class DataWeaveRuntime:
             )
         if isinstance(expr, parser.PropertyAccess):
             base = self._evaluate(expr.value, ctx)
+            if expr.metadata:
+                if isinstance(base, FormattedDate) and expr.attribute == "format":
+                    return base.pattern
+                return None
             try:
                 if expr.recursive:
                     if expr.key_value:
@@ -1856,17 +1862,7 @@ class DataWeaveRuntime:
             return value.tzinfo
         if isinstance(value, str):
             token = value.strip().strip("|")
-            if token == "Z":
-                return timezone.utc
-            if re.fullmatch(r"[+-]\d{2}:\d{2}", token):
-                sign = 1 if token[0] == "+" else -1
-                hours, minutes = token[1:].split(":")
-                delta = timedelta(hours=int(hours), minutes=int(minutes))
-                return timezone(sign * delta)
-            try:
-                return ZoneInfo(token)
-            except Exception:
-                return timezone.utc
+            return resolve_timezone(token)
         return timezone.utc
 
     def _func_map_object(self, value: Any, mapper: Callable[..., Any]) -> Any:
@@ -2641,6 +2637,23 @@ class DataWeaveRuntime:
             length=1,
         )
 
+    def _func_binary_shift_right(self, left: Any, right: Any) -> Any:
+        if isinstance(right, list):
+            return [left, *right]
+        temporal = self._coerce_temporal_operand(left)
+        if not isinstance(temporal, datetime) or temporal.utcoffset() is None:
+            raise TypeError(">> expects (Any, Array) or (DateTime, TimeZone)")
+        try:
+            return temporal.astimezone(resolve_timezone(right))
+        except (TypeError, ValueError) as exc:
+            raise TypeError(f"Cannot shift DateTime to timezone '{right}'") from exc
+
+    @staticmethod
+    def _func_binary_shift_left(left: Any, right: Any) -> Any:
+        if not isinstance(left, list):
+            raise TypeError("<< expects (Array, Any)")
+        return [*left, right]
+
     def _func_binary_minus(
         self,
         left: Any,
@@ -2702,6 +2715,8 @@ class DataWeaveRuntime:
             raise TypeError("Unsupported temporal value")
         delta = self._period_to_timedelta(period_value)
         if isinstance(temporal, datetime):
+            if temporal.utcoffset() is not None:
+                return (temporal.astimezone(timezone.utc) + delta).astimezone(temporal.tzinfo)
             return temporal + delta
         if isinstance(temporal, date):
             return (datetime.combine(temporal, time()) + delta).date()
@@ -2723,8 +2738,22 @@ class DataWeaveRuntime:
             seconds=period_value.seconds if period_value.date_based else 0,
         )
         if period_value.date_based:
-            return result + delta
-        return result + period_value.as_timedelta()
+            result += delta
+            if result.utcoffset() is not None:
+                # Resolve nonexistent local times by moving forward over the gap,
+                # and retain the previous offset in an overlap if possible.
+                previous_offset = value.utcoffset()
+                later = result.replace(fold=1)
+                if later.utcoffset() == previous_offset:
+                    candidate = later.astimezone(timezone.utc).astimezone(result.tzinfo)
+                    if candidate.replace(tzinfo=None) == result.replace(tzinfo=None):
+                        result = candidate
+                return result.astimezone(timezone.utc).astimezone(result.tzinfo)
+            return result
+        duration = period_value.as_timedelta()
+        if result.utcoffset() is not None:
+            return (result.astimezone(timezone.utc) + duration).astimezone(result.tzinfo)
+        return result + duration
 
     def _apply_dw_period_to_date(self, value: date, period_value: builtins.DWPeriod) -> date:
         result = datetime.combine(value, time())
@@ -2939,11 +2968,14 @@ class DataWeaveRuntime:
 
     @staticmethod
     def _func_binary_eq(left: Any, right: Any) -> bool:
+        if isinstance(left, datetime) and isinstance(right, datetime):
+            if left.utcoffset() is not None and right.utcoffset() is not None:
+                return left.astimezone(timezone.utc) == right.astimezone(timezone.utc)
         return left == right
 
     @staticmethod
     def _func_binary_neq(left: Any, right: Any) -> bool:
-        return left != right
+        return not DataWeaveRuntime._func_binary_eq(left, right)
 
     def _func_binary_gt(self, left: Any, right: Any) -> bool:
         return self._compare_values(left, right) > 0
@@ -3471,7 +3503,7 @@ class DataWeaveRuntime:
         if normalised == "object":
             return self._coerce_object(value, type_spec.generics, options, ctx)
         if normalised == "date":
-            return self._coerce_date(value)
+            return self._coerce_date(value, options)
         if normalised == "datetime":
             return self._coerce_datetime(value)
         if normalised == "time":
@@ -3528,18 +3560,35 @@ class DataWeaveRuntime:
             return "true" if value else "false"
         return str(value)
 
-    def _coerce_date(self, value: Any) -> date:
+    def _coerce_date(self, value: Any, options: Any = None) -> date:
+        pattern = self._extract_format_pattern(options)
         if isinstance(value, datetime):
-            return value.date()
-        if isinstance(value, date):
-            return value
-        if isinstance(value, str):
-            parsed = self._parse_temporal_literal(value.strip())
-            if isinstance(parsed, datetime):
-                return parsed.date()
-            if isinstance(parsed, date):
-                return parsed
-        raise TypeError(f"Cannot coerce {type(value).__name__} to Date")
+            result = value.date()
+        elif isinstance(value, date):
+            result = date(value.year, value.month, value.day)
+        elif isinstance(value, str):
+            if pattern is not None:
+                mode = self._extract_option_string(options, "mode") or "SMART"
+                try:
+                    result = parse_calendar_date(value, pattern, mode)
+                except ValueError as exc:
+                    raise TypeError(f"Cannot coerce string '{value}' to Date with format '{pattern}'") from exc
+            else:
+                parsed = self._parse_temporal_literal(value.strip())
+                if isinstance(parsed, datetime):
+                    result = parsed.date()
+                elif isinstance(parsed, date):
+                    result = parsed
+                else:
+                    raise TypeError(f"Cannot coerce {type(value).__name__} to Date")
+        else:
+            raise TypeError(f"Cannot coerce {type(value).__name__} to Date")
+        if pattern is not None:
+            return FormattedDate(
+                result.year, result.month, result.day,
+                self._format_temporal_as_string(result, pattern), pattern,
+            )
+        return result
 
     def _coerce_datetime(self, value: Any) -> datetime:
         if isinstance(value, datetime):
@@ -3701,7 +3750,7 @@ class DataWeaveRuntime:
             if token_length == 2:
                 return f"{year % 100:02d}"
             return str(year).zfill(max(4, token_length))
-        if token_char == "M":
+        if token_char in {"M", "L"}:
             if token_length >= 4:
                 return value.strftime("%B")
             if token_length == 3:
@@ -3713,6 +3762,10 @@ class DataWeaveRuntime:
             if token_length >= 2:
                 return f"{value.day:02d}"
             return str(value.day)
+        if token_char == "D":
+            return str(value.timetuple().tm_yday).zfill(token_length)
+        if token_char in {"E", "e", "c"} and (token_char == "E" or token_length >= 3):
+            return value.strftime("%A" if token_length >= 4 else "%a")
         if token_char == "H":
             if token_length >= 2:
                 return f"{value.hour:02d}"

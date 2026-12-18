@@ -439,6 +439,7 @@ source = { editable = "." }
 dependencies = [
     { name = "pyyaml" },
     { name = "tabulate" },
+    { name = "tzdata" },
 ]
 
 [package.optional-dependencies]
@@ -492,6 +493,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.4.2" },
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "tabulate", specifier = ">=0.10.0" },
+    { name = "tzdata", specifier = ">=2026.4" },
 ]
 provides-extras = ["core", "pandas", "pydantic", "lsp", "full", "dev"]
 

@@ -39,6 +39,7 @@ classifiers = [
 dependencies = [
     "PyYAML>=6.0.3",
     "tabulate>=0.10.0",
+    "tzdata>=2026.4",
 ]
 
 [project.scripts]

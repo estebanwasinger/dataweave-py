@@ -5,7 +5,7 @@ writers pass `DwValue`. JSON is an external format and bridge representation.
 
 `DwValue` distinguishes `Date`, `LocalDateTime`, `DateTime`, `LocalTime`, `Time`,
 `TimeZone`, and `Period`. Calendar dates/times use parsed Chrono values; zoned
-values carry a fixed UTC offset. Fractional precision is retained up to nine
+values carry a UTC offset and can retain an IANA time-zone identifier. Fractional precision is retained up to nine
 digits in the Rust core. A period retains separate years/months and elapsed-time
 components, so one calendar month is not approximated as a fixed number of days.
 
@@ -18,10 +18,13 @@ The `execute_value_to_writer` / `execute_value_to_writer_with_context` sink APIs
 also accept native values without a JSON round trip.
 
 The existing `execute_json`, `execute_json_with_context`, and compiled `execute`
-adapters still accept and return `serde_json::Value`. Temporal results are ISO
-strings, including when output rendering is bypassed. Code that previously
+adapters still accept and return `serde_json::Value`. Temporal results use ISO
+strings by default, with formatted dates using the requested calendar pattern in JSON.
+Code that previously
 inspected the internal `__dwpy_temporal` / `__dwpy_period` objects should use the
-native APIs and match on `DwValue` variants instead. `DwValue::Number` retains
+native APIs and match on `DwValue` variants instead. `DwValue::Date` contains
+a `DwDate` with a Chrono date and formatting metadata. Construct dates with
+`DwValue::Date(naive_date.into())`. `DwValue::Number` retains
 `serde_json::Number` rather than narrowing input numbers to `f64`.
 
 ## Host bridges and serialization
@@ -49,6 +52,38 @@ ISO-looking string values remain strings. Coerce them with `as Date`,
 `as DateTime`, or the relevant temporal type before arithmetic. Type checks and
 `typeOf` distinguish temporal scalars from strings and objects.
 
-Named-zone and daylight-saving behavior is unchanged by this migration. Native
-zoned values retain fixed offsets; this change does not add an IANA time-zone
-database or expand the previously supported named-zone conversions.
+## Calendar formats and named time zones
+
+```dataweave
+%dw 2.0
+output application/json
+var date = "20000101" as Date {format: "yyyyMMdd"}
+---
+{
+  datein: date,
+  dateout: (now() >> "Europe/Stockholm") as Date as String {format: "yyyyMMdd"},
+  iso: date as String
+}
+```
+
+The Rust, WASM, and legacy Python evaluators now support common calendar date
+patterns composed from year (`y`, `u`), month (`M`, `L`), day (`d`),
+day of year (`D`), English weekday names and quoted literals. For numeric
+calendar dates, parsing supports `SMART` (the default), `STRICT`, and
+`LENIENT` modes. Use `uuuu` for strict parsing of a year without an era.
+The JSON and text writers retain an explicitly requested Date format. Date
+arithmetic, comparisons and explicit conversion to String operate on the
+underlying calendar date. Locale-specific month/weekday parsing and uncommon
+Java DateTimeFormatter tokens are limited.
+
+The `>>` operator accepts IANA time zones, such as `Europe/Stockholm`, and
+fixed UTC offsets such as `+05:30`. The Rust engine uses the compiled
+`chrono-tz` database, also available in WASM. The Python interpreter uses
+`zoneinfo` with the `tzdata` package as a fallback. Shifts preserve the
+instant, account for daylight-saving transitions, and retain named-zone
+information through subsequent period arithmetic and typed Python transport.
+
+The regression examples in `tests/test_calendar_formats_and_timezones.py`
+include the reported script, date resolution modes, invalid formats, and
+deterministic DST transitions checked against the MuleSoft Playground
+on 2026-12-18.

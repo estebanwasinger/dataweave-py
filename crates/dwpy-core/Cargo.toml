@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+chrono-tz = "0.10.4"
 digest = "0.10"
 indexmap = { version = "2.14.2", features = ["serde"] }
 md-5 = "0.10"
