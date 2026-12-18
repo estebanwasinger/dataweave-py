@@ -52,6 +52,31 @@ pub(crate) fn validate(source: &str) -> Result<(), crate::DwError> {
     Ok(())
 }
 
+/// Identify an unresolved infix reference after normal evaluation has exhausted
+/// its supported expression forms. The returned slice retains the source span.
+pub(crate) fn unresolved_infix_reference<'a>(
+    source: &'a str,
+    locals: &crate::DwMap,
+) -> Option<&'a str> {
+    let tokens = editor_tokens(source);
+    tokens.iter().enumerate().find_map(|(index, token)| {
+        let name = token.text;
+        if index == 0 || token.literal || !is_identifier(name) || keyword(name)
+            || !crate::syntax::is_top_level_index(source, token.start)
+            || !source[..token.start].ends_with(char::is_whitespace)
+            || !source[token.end..].starts_with(char::is_whitespace)
+            || !ends_operand(&tokens, index - 1)
+            || !tokens.get(index + 1).is_some_and(starts_operand)
+            || crate::functions::is_function_name(name, locals)
+            || crate::function_catalog::functions().iter().any(|function| function.name == name)
+            || crate::function_catalog::operators().iter().any(|operator| operator == name)
+        {
+            return None;
+        }
+        Some(name)
+    })
+}
+
 pub(crate) fn references(
     source: &str,
     payload: Option<&crate::DwValue>,

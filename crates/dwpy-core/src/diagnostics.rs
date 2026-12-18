@@ -242,6 +242,8 @@ fn format_trace(script: &str, frames: &[Frame]) -> Option<String> {
                     )
                 } else if let Some((name, _)) = crate::literals::parse_call_args(expression) {
                     (name.to_owned(), expression_offset, name.len())
+                } else if crate::syntax::is_identifier(expression) {
+                    ("main".to_string(), expression_offset, expression.chars().count())
                 } else {
                     ("main".to_string(), expression_offset, 1)
                 }

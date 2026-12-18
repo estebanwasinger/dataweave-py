@@ -298,7 +298,14 @@ pub(crate) fn evaluate_additive(
                 combined.push(right.clone());
                 return Ok(Value::Array(combined));
             }
-            number_result(number_value(left)? + number_value(right)?)
+            let numeric = number_value(left).and_then(|left| {
+                number_value(right).map(|right| left + right)
+            });
+            let result = numeric.map_err(|_| DwError::UnsupportedFeature(format!(
+                "You called the function '+' with these arguments:\n  1: {} ({})\n  2: {} ({})\n\nBut it expects one of these combinations:\n  (Array, Any)\n  (Number, Number)\n  (Date, Period)\n  (DateTime, Period)\n  (LocalDateTime, Period)\n  (LocalTime, Period)\n  (Time, Period)\n  (Period, Date)\n  (Period, DateTime)\n  (Period, LocalDateTime)\n  (Period, LocalTime)\n  (Period, Time)\n  (Period, Period)",
+                operand_type(left), left.to_json(), operand_type(right), right.to_json()
+            )))?;
+            number_result(result)
         }
         "-" => {
             if let Some(value) = evaluate_period_additive(left, operator, right)? {

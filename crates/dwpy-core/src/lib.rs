@@ -1343,6 +1343,14 @@ fn evaluate_expression_inner(
         return Ok(function_reference(source));
     }
 
+    if let Some(name) = analysis::unresolved_infix_reference(source, locals) {
+        return diagnostics::frame(name, None, || {
+            Err(DwError::UnsupportedFeature(format!(
+                "Unable to resolve reference of `{name}`."
+            )))
+        });
+    }
+
     Err(DwError::UnsupportedFeature(format!(
         "Unable to evaluate expression `{source}`. Check that its references are defined and its syntax is supported."
     )))
