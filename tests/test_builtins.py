@@ -40,6 +40,41 @@ def test_numeric_builtins_behaviour():
     assert builtins.builtin_days_between("2016-10-01T23:57:59-03:00", "2017-10-01T23:57:59-03:00") == 365
 
 
+@pytest.mark.parametrize("backend", ["python", "rust", "wasm"])
+def test_decimal_round_uses_significant_digits_and_rounding_mode(monkeypatch, backend):
+    monkeypatch.delenv("DWPY_TEST_BACKEND", raising=False)
+    script = '''%dw 2.0
+import * from dw::util::Math
+output application/json
+---
+{
+  halfUp: decimalRound(123.456, {precision: 4, roundingMode: "HALF_UP"}),
+  halfEven: decimalRound(2.5, {precision: 1, roundingMode: "HALF_EVEN"}),
+  halfDown: decimalRound(2.5, {precision: 1, roundingMode: "HALF_DOWN"}),
+  negative: decimalRound(-2.5, {precision: 1, roundingMode: "HALF_UP"}),
+  floor: decimalRound(-2.51, {precision: 2, roundingMode: "FLOOR"}),
+  ceiling: decimalRound(-2.51, {precision: 2, roundingMode: "CEILING"}),
+  up: decimalRound(0.000123456, {precision: 3, roundingMode: "UP"}),
+  down: decimalRound(0.000123456, {precision: 3, roundingMode: "DOWN"}),
+  defaultRound: decimalRound(123.456),
+  unlimited: decimalRound(1.2345, {precision: 0, roundingMode: "HALF_EVEN"}),
+  noMode: decimalRound(2.5, {precision: 1}),
+  exact: decimalRound(1.200, {precision: 2, roundingMode: "UNNECESSARY"})
+}'''
+    result = json.loads(DataWeaveRuntime(backend=backend).execute(script, {}))
+    assert result == {
+        "halfUp": 123.5, "halfEven": 2, "halfDown": 2, "negative": -3,
+        "floor": -2.6, "ceiling": -2.5, "up": 0.000124, "down": 0.000123,
+        "defaultRound": 123.456, "unlimited": 1.2345, "noMode": 2, "exact": 1.2,
+    }
+    with pytest.raises(Exception, match="rounding is necessary"):
+        DataWeaveRuntime(backend=backend).execute(
+            '%dw 2.0\nimport * from dw::util::Math\n---\n'
+            'decimalRound(1.23, {precision: 2, roundingMode: "UNNECESSARY"})',
+            {},
+        )
+
+
 def test_string_helpers():
     assert builtins.builtin_contains("mule", "ul")
     assert builtins.builtin_startswith("mulesoft", "mule")

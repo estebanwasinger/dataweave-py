@@ -1,7 +1,7 @@
 use crate::value::{DwMap as Map, DwValue as Value};
 
 use crate::builtins::{
-    current_utc_date_string, current_utc_datetime_string, evaluate_binary_builtin,
+    current_utc_date_string, current_utc_datetime_string, decimal_round, evaluate_binary_builtin,
     evaluate_unary_builtin, generate_uuid_like, hash_binary_with, hash_hex_with, hmac_binary_with,
     hmac_hex_with, index_of, last_index_of, pseudo_random_unit, read_format,
     read_format_with_options, size_of, substring, write_format, write_format_with_options,
@@ -111,6 +111,13 @@ pub(crate) fn evaluate_function_call(
         "yesterday" if arity == 0 => Value::parse_temporal(&current_utc_date_string(-1)),
         "uuid" if arity == 0 => Ok(Value::String(generate_uuid_like())),
         "random" if arity == 0 => number_result(pseudo_random_unit()),
+        "decimalRound" if arity == 1 || arity == 2 => {
+            let number = evaluate_expression_scoped(argument_sources[0], payload, locals)?;
+            let context = argument_sources.get(1)
+                .map(|source| evaluate_expression_scoped(source, payload, locals))
+                .transpose()?;
+            decimal_round(&number, context.as_ref())
+        }
         "p" | "Mule::p" | "prop" | "Mule::prop" | "dw::Runtime::p" | "dw::Runtime::prop"
             if arity == 1 =>
         {

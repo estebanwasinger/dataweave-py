@@ -776,6 +776,12 @@ def _normalize_text_whitespace(value: Any) -> Any:
 
 
 def _matches_dynamic_expected(example_id: str, result: Any, expected: Any) -> bool | None:
+    if example_id == "inline::dw-url-functions-encodeuricomponent.adoc::0":
+        # The current documentation shows an unescaped slash in one component
+        # output. The Playground (2026-12-18) escapes it as %2F.
+        corrected = dict(expected["comparing_encode_functions_output"])
+        corrected["encodeURIComponent"] = "%20PATH%2F%20TO%20%2FENCODE%20"
+        return result == {**expected, "comparing_encode_functions_output": corrected}
     if example_id == "inline::dw-rsa-functions-jwt.adoc::0":
         return verify_rsa_token(result, "RS384", {"kid": "example"}, {"sub": "test"})
     if example_id == "inline::dw-rsa-functions-jwt.adoc::2":

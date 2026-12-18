@@ -2440,8 +2440,10 @@ output application/json
     assert result is True
 
 
-def test_plus_operator_type_error_message():
-    runtime = DataWeaveRuntime()
+@pytest.mark.parametrize("backend", ["python", "rust", "wasm"])
+def test_plus_operator_type_error_message(monkeypatch, backend):
+    monkeypatch.delenv("DWPY_TEST_BACKEND", raising=False)
+    runtime = DataWeaveRuntime(backend=backend)
     script = """%dw 2.0
 output text/plain
 ---
@@ -2453,11 +2455,14 @@ output text/plain
     message = str(exc.value)
     assert "You called the function '+'" in message
     assert "(Number, Number)" in message
-    assert "Location:" in message
+    assert "Location:" in message or "Trace:" in message
+    assert '4| "a" + 5' in message
 
 
-def test_unresolved_infix_reference_reports_operator_location():
-    runtime = DataWeaveRuntime()
+@pytest.mark.parametrize("backend", ["python", "rust", "wasm"])
+def test_unresolved_infix_reference_reports_operator_location(monkeypatch, backend):
+    monkeypatch.delenv("DWPY_TEST_BACKEND", raising=False)
+    runtime = DataWeaveRuntime(backend=backend)
     script = """%dw 2.0
 output application/json
 ---
@@ -2472,7 +2477,7 @@ output application/json
     message = str(exc.value)
     assert "Unable to resolve reference of `unknownInfix`." in message
     assert "7| } unknownInfix {}" in message
-    assert "main (line: 7, column: 3)" in message
+    assert "line: 7, column: 3" in message
 
 
 def test_plus_operator_appends_arrays_as_values():

@@ -11,7 +11,7 @@ import uuid as uuid_lib
 import hashlib
 import hmac
 from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal, Inexact, InvalidOperation, localcontext
 from dataclasses import dataclass, field
 from importlib import metadata as importlib_metadata
 from pathlib import Path
@@ -2406,12 +2406,24 @@ class DataWeaveRuntime:
             return self._decimal_result(value.sqrt())
 
     def _func_decimal_round(self, number: Any, ctx: Any = None) -> Any:
+        context = ctx if isinstance(ctx, Mapping) else {}
+        precision = context.get("precision", 34)
+        if not isinstance(precision, (int, float)) or isinstance(precision, bool) or precision < 0 or int(precision) != precision:
+            raise ValueError("decimalRound: precision must be a non-negative integer")
+        mode = context.get("roundingMode", "HALF_EVEN")
+        if mode not in {"UP", "DOWN", "CEILING", "FLOOR", "HALF_UP", "HALF_DOWN", "HALF_EVEN", "UNNECESSARY"}:
+            raise ValueError("decimalRound: invalid roundingMode")
+        value = self._decimal_number(number)
         with localcontext() as decimal_ctx:
-            precision = self._decimal_precision(ctx)
             if precision:
-                decimal_ctx.prec = precision
-            value = self._decimal_number(number)
-            return self._decimal_result(value.to_integral_value())
+                decimal_ctx.prec = int(precision)
+                decimal_ctx.rounding = "ROUND_" + ("DOWN" if mode == "UNNECESSARY" else mode)
+                decimal_ctx.traps[Inexact] = mode == "UNNECESSARY"
+                try:
+                    value = +value
+                except Inexact as exc:
+                    raise ValueError("decimalRound: rounding is necessary") from exc
+            return int(value) if value == value.to_integral_value() else float(value)
 
     def _func_run_script(
         self,

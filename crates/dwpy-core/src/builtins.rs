@@ -1,5 +1,7 @@
 use crate::value::{DwMap as Map, DwValue as Value};
 use num_bigint::BigInt;
+use bigdecimal::{BigDecimal, RoundingMode};
+use std::num::NonZeroU64;
 
 use digest::Digest;
 use regex::Regex;
@@ -26,6 +28,43 @@ use crate::{
 
 pub const DW_BINARY_MARKER: &str = "__dwpy_binary";
 pub const DW_NONFINITE_MARKER: &str = "__dwpy_nonfinite";
+
+pub(crate) fn decimal_round(value: &Value, context: Option<&Value>) -> Result<Value, DwError> {
+    let error = |message: &str| DwError::UnsupportedFeature(format!("decimalRound: {message}"));
+    let number = match value {
+        Value::Number(number) => number.to_string(),
+        Value::String(number) => number.clone(),
+        _ => return Err(error("expected a Number")),
+    };
+    let number: BigDecimal = number.parse().map_err(|_| error("expected a Number"))?;
+    let precision = context.and_then(|context| context.get("precision"))
+        .map(|precision| precision.as_u64().ok_or_else(|| error("precision must be a non-negative integer")))
+        .transpose()?.unwrap_or(34);
+    let mode = context.and_then(|context| context.get("roundingMode"))
+        .map(|mode| mode.as_str().ok_or_else(|| error("roundingMode must be a String")))
+        .transpose()?.unwrap_or("HALF_EVEN");
+    let rounding = match mode {
+        "UP" => RoundingMode::Up,
+        "DOWN" | "UNNECESSARY" => RoundingMode::Down,
+        "CEILING" => RoundingMode::Ceiling,
+        "FLOOR" => RoundingMode::Floor,
+        "HALF_UP" => RoundingMode::HalfUp,
+        "HALF_DOWN" => RoundingMode::HalfDown,
+        "HALF_EVEN" => RoundingMode::HalfEven,
+        _ => return Err(error("invalid roundingMode")),
+    };
+    let result = match NonZeroU64::new(precision) {
+        Some(precision) if precision.get() < number.digits() => {
+            number.with_precision_round(precision, rounding)
+        }
+        _ => number.clone(),
+    };
+    if mode == "UNNECESSARY" && result != number {
+        return Err(error("rounding is necessary"));
+    }
+    result.normalized().to_string().parse::<serde_json::Number>()
+        .map(Value::Number).map_err(|_| error("invalid rounded Number"))
+}
 
 pub(crate) fn evaluate_unary_builtin(function_name: &str, value: &Value) -> Result<Value, DwError> {
     match function_name {

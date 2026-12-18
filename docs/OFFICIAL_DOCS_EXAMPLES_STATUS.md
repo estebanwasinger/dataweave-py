@@ -22,6 +22,14 @@ caller-supplied key and show placeholder signatures, so the harness supplies a
 public test-only key fixture and independently verifies the resulting PKCS#1
 v1.5 signatures, headers, and claims. These examples remain normal passing tests.
 
+On December 18, 2026, the latest upstream revision
+`6034bd046e3068f41b02bc620decc8dc4ee3dc7f` exposed two further cases in the
+Playground release workflow. The runtime now supports `decimalRound` with
+significant-digit precision and the documented rounding modes. The URL example
+validator corrects the documented `encodeURIComponent` result for a slash in
+the source string, since the live MuleSoft Playground returns `%2F`. The
+remaining fields are still checked against the official example.
+
 ## Latest Status
 
 Updated: 2026-10-23, using the latest upstream v2.13 docs at
